@@ -1,12 +1,6 @@
-import React, { useState, useMemo } from 'react';
-import {
-  Search,
-  Truck,
-  AlertTriangle,
-  Send,
-  Sparkles,
-} from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Search, Truck, AlertTriangle, Send, Sparkles, Clock } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PageHeader } from '../components/common/PageHeader';
 import { GlassPanel } from '../components/common/GlassPanel';
 import { GlassTable, Column } from '../components/common/GlassTable';
@@ -14,56 +8,96 @@ import { StatusBadge } from '../components/common/StatusBadge';
 import { InsetInput } from '../components/common/InsetInput';
 import { NeumorphicButton } from '../components/common/NeumorphicButton';
 import { ModalDrawer } from '../components/common/ModalDrawer';
-import { mockPurchaseOrders } from '../data/mockData';
+import { api, type PurchaseOrderDetail } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 import { PurchaseOrder, POStatus } from '../types';
 
 export const PurchaseOrdersPage: React.FC = () => {
   const navigate = useNavigate();
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchParams] = useSearchParams();
+  const { liveVersion, hasRole } = useAuth();
+  const canEdit = hasRole('admin', 'buyer');
+
+  const [searchQuery, setSearchQuery] = useState(searchParams.get('search') || '');
+  const [debouncedSearch, setDebouncedSearch] = useState(searchQuery);
   const [statusFilter, setStatusFilter] = useState<'all' | POStatus>('all');
-  const [selectedPO, setSelectedPO] = useState<PurchaseOrder | null>(null);
+  const [orders, setOrders] = useState<PurchaseOrder[]>([]);
+  const [totalOrders, setTotalOrders] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [statusCounts, setStatusCounts] = useState<Record<string, number>>({});
+  const [selectedPO, setSelectedPO] = useState<PurchaseOrderDetail | null>(null);
   const [sortColumn, setSortColumn] = useState<string>('orderDate');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
   const [currentPage, setCurrentPage] = useState(1);
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [editStatus, setEditStatus] = useState<POStatus>('on_track');
+  const [editEta, setEditEta] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
   const pageSize = 5;
 
-  const filteredOrders = useMemo(() => {
-    return mockPurchaseOrders
-      .filter((po) => {
-        const matchesSearch =
-          po.poNumber.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          po.itemName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          po.supplierName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          po.itemCode.toLowerCase().includes(searchQuery.toLowerCase());
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedSearch(searchQuery), 220);
+    return () => window.clearTimeout(t);
+  }, [searchQuery]);
 
-        const matchesStatus =
-          statusFilter === 'all' ? true : po.status === statusFilter;
-
-        return matchesSearch && matchesStatus;
-      })
-      .sort((a, b) => {
-        const aVal = (a as unknown as Record<string, unknown>)[sortColumn];
-        const bVal = (b as unknown as Record<string, unknown>)[sortColumn];
-
-        if (typeof aVal === 'string') {
-          return sortDirection === 'asc'
-            ? (aVal as string).localeCompare(bVal as string)
-            : (bVal as string).localeCompare(aVal as string);
-        }
-        if (typeof aVal === 'number') {
-          return sortDirection === 'asc'
-            ? (aVal as number) - (bVal as number)
-            : (bVal as number) - (aVal as number);
-        }
-        return 0;
+  const loadOrders = useCallback(async () => {
+    setIsLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await api.getPurchaseOrders({
+        status: statusFilter,
+        search: debouncedSearch,
+        page: currentPage,
+        pageSize,
+        sortBy: sortColumn,
+        sortDir: sortDirection,
       });
-  }, [searchQuery, statusFilter, sortColumn, sortDirection]);
+      setOrders(res.data);
+      setTotalOrders(res.meta.total);
+      setTotalPages(res.meta.totalPages);
+      setStatusCounts(res.meta.statusCounts);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load purchase orders.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [statusFilter, debouncedSearch, currentPage, sortColumn, sortDirection]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredOrders.length / pageSize));
-  const paginatedOrders = filteredOrders.slice(
-    (currentPage - 1) * pageSize,
-    currentPage * pageSize
-  );
+  useEffect(() => {
+    void loadOrders();
+  }, [loadOrders, liveVersion]);
+
+  const handleOpenDetail = async (po: PurchaseOrder) => {
+    setEditStatus(po.status);
+    setEditEta(po.revisedDeliveryDate);
+    setSelectedPO({ ...po, shipmentEvents: [] });
+    try {
+      const detail = await api.getPurchaseOrderDetail(po.id);
+      setSelectedPO(detail);
+      setEditStatus(detail.status);
+      setEditEta(detail.revisedDeliveryDate);
+    } catch {
+      // Keep base PO data if detail request fails
+    }
+  };
+
+  const handleSavePO = async () => {
+    if (!selectedPO) return;
+    setIsSaving(true);
+    try {
+      const updated = await api.updatePurchaseOrder(selectedPO.id, {
+        status: editStatus,
+        revisedDeliveryDate: editEta,
+      });
+      setSelectedPO({ ...selectedPO, ...updated });
+      await loadOrders();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update purchase order.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
 
   const handleSort = (colKey: string) => {
     if (sortColumn === colKey) {
@@ -72,30 +106,16 @@ export const PurchaseOrdersPage: React.FC = () => {
       setSortColumn(colKey);
       setSortDirection('asc');
     }
+    setCurrentPage(1);
   };
 
   const statusTabs: Array<{ id: 'all' | POStatus; label: string; count: number }> = [
-    { id: 'all', label: 'All Orders', count: mockPurchaseOrders.length },
-    {
-      id: 'critical',
-      label: 'Critical',
-      count: mockPurchaseOrders.filter((p) => p.status === 'critical').length,
-    },
-    {
-      id: 'delayed',
-      label: 'Delayed',
-      count: mockPurchaseOrders.filter((p) => p.status === 'delayed').length,
-    },
-    {
-      id: 'on_track',
-      label: 'On Track',
-      count: mockPurchaseOrders.filter((p) => p.status === 'on_track').length,
-    },
-    {
-      id: 'received',
-      label: 'Received',
-      count: mockPurchaseOrders.filter((p) => p.status === 'received').length,
-    },
+    { id: 'all', label: 'All Orders', count: statusCounts.all ?? 0 },
+    { id: 'critical', label: 'Critical', count: statusCounts.critical ?? 0 },
+    { id: 'delayed', label: 'Delayed', count: statusCounts.delayed ?? 0 },
+    { id: 'on_track', label: 'On Track', count: statusCounts.on_track ?? 0 },
+    { id: 'draft', label: 'Drafts', count: statusCounts.draft ?? 0 },
+    { id: 'received', label: 'Received', count: statusCounts.received ?? 0 },
   ];
 
   const columns: Column<PurchaseOrder>[] = [
@@ -105,12 +125,8 @@ export const PurchaseOrdersPage: React.FC = () => {
       sortable: true,
       render: (po) => (
         <div>
-          <span className="font-mono font-medium text-xs text-white group-hover:text-white transition-colors block">
-            {po.poNumber}
-          </span>
-          <span className="text-xs text-white/70 truncate max-w-[200px] block font-normal">
-            {po.itemName}
-          </span>
+          <span className="font-mono font-medium text-xs text-white block">{po.poNumber}</span>
+          <span className="text-xs text-white/70 truncate max-w-[200px] block font-normal">{po.itemName}</span>
           <span className="text-[10px] text-white/40 font-mono">{po.itemCode}</span>
         </div>
       ),
@@ -119,9 +135,7 @@ export const PurchaseOrdersPage: React.FC = () => {
       key: 'supplierName',
       header: 'Supplier',
       sortable: true,
-      render: (po) => (
-        <span className="text-xs text-white font-normal block">{po.supplierName}</span>
-      ),
+      render: (po) => <span className="text-xs text-white font-normal block">{po.supplierName}</span>,
     },
     {
       key: 'quantity',
@@ -138,9 +152,7 @@ export const PurchaseOrdersPage: React.FC = () => {
       header: 'Value ($)',
       sortable: true,
       render: (po) => (
-        <span className="font-mono text-xs font-medium text-white">
-          ${po.totalValue.toLocaleString()}
-        </span>
+        <span className="font-mono text-xs font-medium text-white">${po.totalValue.toLocaleString()}</span>
       ),
     },
     {
@@ -155,9 +167,7 @@ export const PurchaseOrdersPage: React.FC = () => {
               {po.revisedDeliveryDate}
             </span>
             {isDelayed && (
-              <span className="text-[10px] text-white/40 block line-through">
-                {po.expectedDeliveryDate}
-              </span>
+              <span className="text-[10px] text-white/40 block line-through">{po.expectedDeliveryDate}</span>
             )}
           </div>
         );
@@ -202,9 +212,13 @@ export const PurchaseOrdersPage: React.FC = () => {
         subtitle="Real-time tracking of active shipments, delivery deviations, and carrier milestone telemetries."
       />
 
-      {/* Filter and Search Bar */}
+      {errorMsg && (
+        <div className="p-3 rounded-xl bg-[#921CC0]/15 border border-[#921CC0]/40 text-xs text-white">
+          {errorMsg}
+        </div>
+      )}
+
       <GlassPanel className="p-4 flex flex-col md:flex-row items-center justify-between gap-4">
-        {/* Status Segmented Tabs */}
         <div className="flex items-center gap-1.5 p-1 rounded-xl bg-black/40 border border-white/10 overflow-x-auto w-full md:w-auto">
           {statusTabs.map((tab) => (
             <button
@@ -229,7 +243,6 @@ export const PurchaseOrdersPage: React.FC = () => {
           ))}
         </div>
 
-        {/* Search Input */}
         <div className="w-full md:w-80">
           <InsetInput
             placeholder="Filter by PO, item, or supplier..."
@@ -238,38 +251,38 @@ export const PurchaseOrdersPage: React.FC = () => {
               setSearchQuery(e.target.value);
               setCurrentPage(1);
             }}
-            onClear={() => setSearchQuery('')}
+            onClear={() => {
+              setSearchQuery('');
+              setCurrentPage(1);
+            }}
             leftIcon={<Search className="w-4 h-4" />}
           />
         </div>
       </GlassPanel>
 
-      {/* Orders Table */}
       <div className="space-y-4">
         <GlassTable
           columns={columns}
-          data={paginatedOrders}
+          data={orders}
           keyExtractor={(po) => po.id}
           sortColumn={sortColumn}
           sortDirection={sortDirection}
           onSort={handleSort}
-          onRowClick={(po) => setSelectedPO(po)}
-          emptyMessage="No purchase orders match your filter criteria."
+          onRowClick={(po) => void handleOpenDetail(po)}
+          emptyMessage={isLoading ? 'Loading live purchase orders...' : 'No purchase orders match your filter criteria.'}
         />
 
-        {/* Pagination Bar */}
         <div className="flex items-center justify-between px-2 text-xs text-white/60">
           <span>
-            Showing {(currentPage - 1) * pageSize + 1} to{' '}
-            {Math.min(currentPage * pageSize, filteredOrders.length)} of{' '}
-            {filteredOrders.length} orders
+            Showing {totalOrders === 0 ? 0 : (currentPage - 1) * pageSize + 1} to{' '}
+            {Math.min(currentPage * pageSize, totalOrders)} of {totalOrders} orders
           </span>
 
           <div className="flex items-center gap-2">
             <NeumorphicButton
               variant="secondary"
               size="sm"
-              disabled={currentPage === 1}
+              disabled={currentPage <= 1}
               onClick={() => setCurrentPage((p) => p - 1)}
             >
               Previous
@@ -280,7 +293,7 @@ export const PurchaseOrdersPage: React.FC = () => {
             <NeumorphicButton
               variant="secondary"
               size="sm"
-              disabled={currentPage === totalPages}
+              disabled={currentPage >= totalPages}
               onClick={() => setCurrentPage((p) => p + 1)}
             >
               Next
@@ -289,7 +302,6 @@ export const PurchaseOrdersPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Order Detail Drawer */}
       <ModalDrawer
         isOpen={!!selectedPO}
         onClose={() => setSelectedPO(null)}
@@ -298,11 +310,7 @@ export const PurchaseOrdersPage: React.FC = () => {
         width="max-w-2xl"
         footer={
           <>
-            <NeumorphicButton
-              variant="ghost"
-              size="md"
-              onClick={() => setSelectedPO(null)}
-            >
+            <NeumorphicButton variant="ghost" size="md" onClick={() => setSelectedPO(null)}>
               Close
             </NeumorphicButton>
             <NeumorphicButton
@@ -322,7 +330,6 @@ export const PurchaseOrdersPage: React.FC = () => {
       >
         {selectedPO && (
           <div className="space-y-6">
-            {/* Status & Risk Alert Banner */}
             <div
               className={`p-4 rounded-2xl border flex items-start gap-3 ${
                 selectedPO.status === 'critical'
@@ -350,22 +357,15 @@ export const PurchaseOrdersPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Grid of Key Specifications */}
             <div className="grid grid-cols-2 gap-4">
               <div className="p-3.5 rounded-xl bg-black/40 border border-white/10">
-                <span className="text-[11px] text-white/50 uppercase tracking-wider block">
-                  Material Item
-                </span>
-                <span className="font-medium text-sm text-white mt-1 block">
-                  {selectedPO.itemName}
-                </span>
+                <span className="text-[11px] text-white/50 uppercase tracking-wider block">Material Item</span>
+                <span className="font-medium text-sm text-white mt-1 block">{selectedPO.itemName}</span>
                 <span className="text-xs font-mono text-white/40">{selectedPO.itemCode}</span>
               </div>
 
               <div className="p-3.5 rounded-xl bg-black/40 border border-white/10">
-                <span className="text-[11px] text-white/50 uppercase tracking-wider block">
-                  Total Order Value
-                </span>
+                <span className="text-[11px] text-white/50 uppercase tracking-wider block">Total Order Value</span>
                 <span className="font-medium text-base font-mono text-white mt-1 block">
                   ${selectedPO.totalValue.toLocaleString()}
                 </span>
@@ -375,27 +375,48 @@ export const PurchaseOrdersPage: React.FC = () => {
               </div>
 
               <div className="p-3.5 rounded-xl bg-black/40 border border-white/10">
-                <span className="text-[11px] text-white/50 uppercase tracking-wider block">
-                  Original Dock Date
-                </span>
-                <span className="font-mono text-sm text-white mt-1 block">
-                  {selectedPO.expectedDeliveryDate}
-                </span>
+                <span className="text-[11px] text-white/50 uppercase tracking-wider block">Original Dock Date</span>
+                <span className="font-mono text-sm text-white mt-1 block">{selectedPO.expectedDeliveryDate}</span>
               </div>
 
               <div className="p-3.5 rounded-xl bg-black/40 border border-white/10">
-                <span className="text-[11px] text-white/50 uppercase tracking-wider block">
-                  Revised Expected Dock
-                </span>
-                <span className={`font-mono text-sm font-medium mt-1 block ${
-                  selectedPO.status === 'critical' ? 'text-[#FF6B6B]' : selectedPO.status === 'delayed' ? 'text-[#E5A53D]' : 'text-white'
-                }`}>
+                <span className="text-[11px] text-white/50 uppercase tracking-wider block">Revised Expected Dock</span>
+                <span className="font-mono text-sm font-medium mt-1 block text-white">
                   {selectedPO.revisedDeliveryDate}
                 </span>
               </div>
             </div>
 
-            {/* Carrier & Tracking Logistics Section */}
+            {canEdit && (
+              <div className="p-4 rounded-2xl liquid-glass border border-[#0FD3F2]/25 space-y-3">
+                <h4 className="text-xs font-mono uppercase tracking-wider text-[#0FD3F2]">
+                  Update PO ETA / Status (Buyer/Admin)
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <select
+                    value={editStatus}
+                    onChange={(e) => setEditStatus(e.target.value as POStatus)}
+                    className="rounded-xl px-3 py-2 text-xs text-white bg-[#0B0B0B] border border-white/15"
+                  >
+                    <option value="draft">Draft</option>
+                    <option value="on_track">On Track</option>
+                    <option value="delayed">Delayed</option>
+                    <option value="critical">Critical</option>
+                    <option value="received">Received</option>
+                  </select>
+                  <input
+                    type="date"
+                    value={editEta}
+                    onChange={(e) => setEditEta(e.target.value)}
+                    className="rounded-xl px-3 py-2 text-xs text-white bg-[#0B0B0B] border border-white/15 font-mono"
+                  />
+                </div>
+                <NeumorphicButton variant="primary" size="sm" isLoading={isSaving} onClick={() => void handleSavePO()}>
+                  Save & Recalculate Risks
+                </NeumorphicButton>
+              </div>
+            )}
+
             <div className="p-4 rounded-2xl liquid-glass space-y-3">
               <h4 className="text-xs font-medium uppercase tracking-wider text-white flex items-center gap-2">
                 <Truck className="w-4 h-4 text-white/80" />
@@ -405,11 +426,11 @@ export const PurchaseOrdersPage: React.FC = () => {
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div>
                   <span className="text-white/50 block">Freight Carrier</span>
-                  <span className="font-medium text-white">{selectedPO.carrier}</span>
+                  <span className="font-medium text-white">{selectedPO.carrier || 'TBD'}</span>
                 </div>
                 <div>
                   <span className="text-white/50 block">Tracking Waybill #</span>
-                  <span className="font-mono text-white font-medium">{selectedPO.trackingNumber}</span>
+                  <span className="font-mono text-white font-medium">{selectedPO.trackingNumber || 'Pending'}</span>
                 </div>
               </div>
 
@@ -425,24 +446,35 @@ export const PurchaseOrdersPage: React.FC = () => {
                   />
                 </div>
               </div>
+
+              {selectedPO.shipmentEvents.length > 0 && (
+                <div className="pt-3 border-t border-white/[0.08] space-y-2">
+                  <span className="text-[10px] font-mono uppercase text-white/50 flex items-center gap-1.5">
+                    <Clock className="w-3 h-3" /> Event History
+                  </span>
+                  {selectedPO.shipmentEvents.map((ev) => (
+                    <div key={ev.id} className="p-2.5 rounded-xl bg-black/40 border border-white/10 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-mono text-[#0FD3F2] uppercase text-[10px]">{ev.eventType}</span>
+                        <span className="font-mono text-[10px] text-white/40">{ev.occurredAt.slice(0, 16).replace('T', ' ')}</span>
+                      </div>
+                      {ev.location && <p className="text-white/70 text-[11px]">{ev.location}</p>}
+                      {ev.note && <p className="text-white/85 text-[11px] mt-0.5">{ev.note}</p>}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
-            {/* AI Recommendation Shortcut */}
             <div className="p-4 rounded-2xl liquid-glass border border-white/20 flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <Sparkles className="w-5 h-5 text-white/80" />
                 <div>
                   <h5 className="text-xs font-medium text-white">AI Alternate Sourcing Available</h5>
-                  <p className="text-[11px] text-white/60">
-                    Mitigate delivery gap with pre-screened alternative vendor.
-                  </p>
+                  <p className="text-[11px] text-white/60">Mitigate delivery gap with pre-screened alternative vendor.</p>
                 </div>
               </div>
-              <NeumorphicButton
-                variant="primary"
-                size="sm"
-                onClick={() => navigate('/recommendations')}
-              >
+              <NeumorphicButton variant="primary" size="sm" onClick={() => navigate('/recommendations')}>
                 View Alternate
               </NeumorphicButton>
             </div>

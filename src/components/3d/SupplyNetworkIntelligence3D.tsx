@@ -20,410 +20,19 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { StatusBadge } from '../common/StatusBadge';
 import { NeumorphicButton } from '../common/NeumorphicButton';
+import { api, type NetworkTopologyResponse, type SupplyNodeDTO, type SupplyRouteDTO } from '../../lib/api';
+import { useAuth } from '../../context/AuthContext';
 
-// Data types for 3D Supply Network
-export interface SupplyNode {
-  id: string;
-  name: string;
-  role: 'factory' | 'supplier' | 'material';
-  status: 'healthy' | 'delayed' | 'critical' | 'mitigation';
-  location: string;
-  country: string;
-  leadTime: number; // days
-  riskScore: number; // 0-100
-  position: [number, number, number];
-  materialName?: string;
-  activePoNumber?: string;
-  disruptionSummary?: string;
-  financialExposure?: string;
-  category?: string;
-}
-
-export interface SupplyRoute {
-  id: string;
-  fromNodeId: string;
-  toNodeId: string;
-  status: 'healthy' | 'delayed' | 'critical' | 'mitigation';
-  poNumber: string;
-  itemName: string;
-  quantity: string;
-  estimatedDelayDays: number;
-  rootCause: string;
-}
-
-// 7 Representative Demo Nodes
-const NETWORK_NODES: SupplyNode[] = [
-  {
-    id: 'factory-detroit',
-    name: 'Detroit Assembly Plant Alpha',
-    role: 'factory',
-    status: 'critical',
-    location: 'Detroit, MI',
-    country: 'USA',
-    leadTime: 0,
-    riskScore: 76,
-    position: [0, 0, 0],
-    category: 'Final Assembly Facility',
-    disruptionSummary: 'Line 2 at risk of shutdown in 3.2 days due to microcontroller shortage.',
-    financialExposure: '$647,500 factory stoppage liability',
-  },
-  {
-    id: 'supp-apex',
-    name: 'Apex Semiconductor',
-    role: 'supplier',
-    status: 'critical',
-    location: 'Tokyo',
-    country: 'Japan',
-    leadTime: 45,
-    riskScore: 92,
-    position: [-7.5, 3.2, 1.8],
-    materialName: 'STM32 Microcontrollers',
-    activePoNumber: 'PO-2026-0891',
-    disruptionSummary: 'Wafer fab packaging delay + customs hold. Shipment delayed by +17 days.',
-    financialExposure: '$312,000 potential downtime impact',
-    category: 'Tier-1 Microelectronics',
-  },
-  {
-    id: 'supp-rheinmetall',
-    name: 'Rheinmetall Micro',
-    role: 'supplier',
-    status: 'critical',
-    location: 'Munich',
-    country: 'Germany',
-    leadTime: 42,
-    riskScore: 88,
-    position: [-6.2, -3.8, -2.5],
-    materialName: 'Power MOSFET Switches',
-    activePoNumber: 'PO-2026-0895',
-    disruptionSummary: 'European freight rail strike + North Sea port container backlog (+14 days).',
-    financialExposure: '$185,500 production buffer loss',
-    category: 'Power Electronics',
-  },
-  {
-    id: 'supp-nippon',
-    name: 'Nippon Precision Fasteners',
-    role: 'supplier',
-    status: 'delayed',
-    location: 'Osaka',
-    country: 'Japan',
-    leadTime: 38,
-    riskScore: 78,
-    position: [3.4, 5.8, -2.2],
-    materialName: 'Titanium Bolts & Bushings',
-    activePoNumber: 'PO-2026-0902',
-    disruptionSummary: 'Titanium ingot raw material batch quality re-inspection (+12 days).',
-    financialExposure: '$76,000 safety stock depletion',
-    category: 'Fasteners & Hardware',
-  },
-  {
-    id: 'supp-seoul',
-    name: 'Seoul Battery Systems',
-    role: 'supplier',
-    status: 'delayed',
-    location: 'Seoul',
-    country: 'South Korea',
-    leadTime: 28,
-    riskScore: 64,
-    position: [7.2, -2.4, 2.6],
-    materialName: 'Lithium-Ion Cell Packs',
-    activePoNumber: 'PO-2026-0914',
-    disruptionSummary: 'Factory running at 88% capacity utilization; dispatch queued +4 days.',
-    financialExposure: '$45,000 buffer buffer delta',
-    category: 'Energy Storage Systems',
-  },
-  {
-    id: 'supp-flexlogic',
-    name: 'FlexLogic Cables',
-    role: 'supplier',
-    status: 'healthy',
-    location: 'Monterrey',
-    country: 'Mexico',
-    leadTime: 14,
-    riskScore: 18,
-    position: [-4.8, 5.2, -3.5],
-    materialName: 'High-Density Wire Harnesses',
-    activePoNumber: 'PO-2026-0888',
-    disruptionSummary: 'Cross-border overland freight cleared Laredo border. On schedule.',
-    financialExposure: '$0 (Normal Operations)',
-    category: 'Wiring & Connectors',
-  },
-  {
-    id: 'supp-shenzhen',
-    name: 'Shenzhen Display Corp',
-    role: 'supplier',
-    status: 'healthy',
-    location: 'Shenzhen',
-    country: 'China',
-    leadTime: 21,
-    riskScore: 24,
-    position: [5.2, -5.2, -1.8],
-    materialName: '6.5" OLED Dash Panels',
-    activePoNumber: 'PO-2026-0899',
-    disruptionSummary: 'Air cargo flight CX-882 departed on schedule. Pre-cleared by customs.',
-    financialExposure: '$0 (Normal Operations)',
-    category: 'Optoelectronics',
-  },
-  {
-    id: 'supp-alps',
-    name: 'Alps Alpine (AI Mitigation Alt)',
-    role: 'supplier',
-    status: 'mitigation',
-    location: 'Osaka',
-    country: 'Japan',
-    leadTime: 8,
-    riskScore: 15,
-    position: [-1.8, 6.2, 3.8],
-    materialName: 'STM32 Spec-Compatible MCU',
-    activePoNumber: 'PROPOSED-MIT-01',
-    disruptionSummary: 'AI identified 14,000 units ready in Osaka. Expedited air transit saves 11 days.',
-    financialExposure: '+$312,000 protected factory value',
-    category: 'Expedited AI Alternative',
-  },
-  // Intermediate Material Nodes
-  {
-    id: 'mat-stm32',
-    name: 'STM32 Microcontrollers',
-    role: 'material',
-    status: 'critical',
-    location: 'In-Transit (Pacific)',
-    country: 'Global',
-    leadTime: 17,
-    riskScore: 94,
-    position: [-3.8, 1.6, 0.9],
-    materialName: 'STM32F407VGT6',
-    activePoNumber: 'PO-2026-0891',
-    disruptionSummary: '3.2 days remaining inventory buffer at Detroit plant.',
-    financialExposure: '$312,000 shutdown risk',
-  },
-  {
-    id: 'mat-mosfet',
-    name: 'Power MOSFET Switches',
-    role: 'material',
-    status: 'critical',
-    location: 'In-Transit (Atlantic)',
-    country: 'Global',
-    leadTime: 14,
-    riskScore: 86,
-    position: [-3.1, -1.9, -1.2],
-    materialName: 'IRFB4110PBF',
-    activePoNumber: 'PO-2026-0895',
-    disruptionSummary: 'Safety stock drops to 5.4 days by Friday.',
-    financialExposure: '$185,500',
-  },
-  {
-    id: 'mat-fasteners',
-    name: 'Titanium Fasteners',
-    role: 'material',
-    status: 'delayed',
-    location: 'In-Transit (Air)',
-    country: 'Global',
-    leadTime: 12,
-    riskScore: 72,
-    position: [1.8, 2.9, -1.1],
-    materialName: 'TI-M6-GR5',
-    activePoNumber: 'PO-2026-0902',
-    disruptionSummary: 'Lead time stretched from 26 to 38 days.',
-    financialExposure: '$76,000',
-  },
-  {
-    id: 'mat-lithium',
-    name: 'Lithium Cell Packs',
-    role: 'material',
-    status: 'delayed',
-    location: 'In-Transit (Pacific Ocean)',
-    country: 'Global',
-    leadTime: 4,
-    riskScore: 60,
-    position: [3.6, -1.2, 1.3],
-    materialName: 'NMC-21700-50E',
-    activePoNumber: 'PO-2026-0914',
-    disruptionSummary: 'Shipment tracking shows 4 days delay into Seattle Port.',
-    financialExposure: '$45,000',
-  },
-  {
-    id: 'mat-harness',
-    name: 'Wire Harness Assemblies',
-    role: 'material',
-    status: 'healthy',
-    location: 'Overland (Texas)',
-    country: 'North America',
-    leadTime: 0,
-    riskScore: 16,
-    position: [-2.4, 2.6, -1.7],
-    materialName: 'WH-AUTO-HV-24',
-    activePoNumber: 'PO-2026-0888',
-    disruptionSummary: 'Arriving at Detroit loading bay Thursday 09:00 EST.',
-    financialExposure: '$0',
-  },
-  {
-    id: 'mat-oled',
-    name: 'OLED Dash Panels',
-    role: 'material',
-    status: 'healthy',
-    location: 'Air Cargo (Chicago ORD)',
-    country: 'Global',
-    leadTime: 0,
-    riskScore: 20,
-    position: [2.6, -2.6, -0.9],
-    materialName: 'DSP-65-OLED-HD',
-    activePoNumber: 'PO-2026-0899',
-    disruptionSummary: 'Customs release confirmed; scheduled dock arrival Wednesday.',
-    financialExposure: '$0',
-  },
-];
-
-// Connecting routes from Suppliers -> Materials -> Factory
-const NETWORK_ROUTES: SupplyRoute[] = [
-  {
-    id: 'route-apex-stm32',
-    fromNodeId: 'supp-apex',
-    toNodeId: 'mat-stm32',
-    status: 'critical',
-    poNumber: 'PO-2026-0891',
-    itemName: 'STM32 Microcontrollers',
-    quantity: '10,000 units',
-    estimatedDelayDays: 17,
-    rootCause: 'Foundry testing yield drop & air-cargo backlog in Narita',
-  },
-  {
-    id: 'route-stm32-factory',
-    fromNodeId: 'mat-stm32',
-    toNodeId: 'factory-detroit',
-    status: 'critical',
-    poNumber: 'PO-2026-0891',
-    itemName: 'STM32 Microcontrollers',
-    quantity: '10,000 units',
-    estimatedDelayDays: 17,
-    rootCause: 'Plant buffer exhaustion countdown: 3.2 days',
-  },
-  {
-    id: 'route-rheinmetall-mosfet',
-    fromNodeId: 'supp-rheinmetall',
-    toNodeId: 'mat-mosfet',
-    status: 'critical',
-    poNumber: 'PO-2026-0895',
-    itemName: 'Power MOSFET Switches',
-    quantity: '25,000 units',
-    estimatedDelayDays: 14,
-    rootCause: 'Hamburg port crane strike & rail transport disruption',
-  },
-  {
-    id: 'route-mosfet-factory',
-    fromNodeId: 'mat-mosfet',
-    toNodeId: 'factory-detroit',
-    status: 'critical',
-    poNumber: 'PO-2026-0895',
-    itemName: 'Power MOSFET Switches',
-    quantity: '25,000 units',
-    estimatedDelayDays: 14,
-    rootCause: 'Impacts Hybrid Inverter line assembly starting next week',
-  },
-  {
-    id: 'route-nippon-fasteners',
-    fromNodeId: 'supp-nippon',
-    toNodeId: 'mat-fasteners',
-    status: 'delayed',
-    poNumber: 'PO-2026-0902',
-    itemName: 'Titanium Fasteners',
-    quantity: '50,000 pcs',
-    estimatedDelayDays: 12,
-    rootCause: 'Raw ingot metallurgical certificate verification delay',
-  },
-  {
-    id: 'route-fasteners-factory',
-    fromNodeId: 'mat-fasteners',
-    toNodeId: 'factory-detroit',
-    status: 'delayed',
-    poNumber: 'PO-2026-0902',
-    itemName: 'Titanium Fasteners',
-    quantity: '50,000 pcs',
-    estimatedDelayDays: 12,
-    rootCause: 'Moderate safety buffer remains (11 days)',
-  },
-  {
-    id: 'route-seoul-lithium',
-    fromNodeId: 'supp-seoul',
-    toNodeId: 'mat-lithium',
-    status: 'delayed',
-    poNumber: 'PO-2026-0914',
-    itemName: 'Lithium-Ion Cell Packs',
-    quantity: '3,500 modules',
-    estimatedDelayDays: 4,
-    rootCause: 'Cell assembly queue overload at Incheon facility',
-  },
-  {
-    id: 'route-lithium-factory',
-    fromNodeId: 'mat-lithium',
-    toNodeId: 'factory-detroit',
-    status: 'delayed',
-    poNumber: 'PO-2026-0914',
-    itemName: 'Lithium-Ion Cell Packs',
-    quantity: '3,500 modules',
-    estimatedDelayDays: 4,
-    rootCause: 'Estimated dock arrival delayed by 96 hours',
-  },
-  {
-    id: 'route-flexlogic-harness',
-    fromNodeId: 'supp-flexlogic',
-    toNodeId: 'mat-harness',
-    status: 'healthy',
-    poNumber: 'PO-2026-0888',
-    itemName: 'Wire Harness Assemblies',
-    quantity: '4,200 sets',
-    estimatedDelayDays: 0,
-    rootCause: 'On track: Passed customs check at Laredo freight terminal',
-  },
-  {
-    id: 'route-harness-factory',
-    fromNodeId: 'mat-harness',
-    toNodeId: 'factory-detroit',
-    status: 'healthy',
-    poNumber: 'PO-2026-0888',
-    itemName: 'Wire Harness Assemblies',
-    quantity: '4,200 sets',
-    estimatedDelayDays: 0,
-    rootCause: 'Estimated dock delivery on schedule',
-  },
-  {
-    id: 'route-shenzhen-oled',
-    fromNodeId: 'supp-shenzhen',
-    toNodeId: 'mat-oled',
-    status: 'healthy',
-    poNumber: 'PO-2026-0899',
-    itemName: 'OLED Dash Panels',
-    quantity: '6,000 units',
-    estimatedDelayDays: 0,
-    rootCause: 'Air transit confirmed; cleared Chicago O’Hare processing',
-  },
-  {
-    id: 'route-oled-factory',
-    fromNodeId: 'mat-oled',
-    toNodeId: 'factory-detroit',
-    status: 'healthy',
-    poNumber: 'PO-2026-0899',
-    itemName: 'OLED Dash Panels',
-    quantity: '6,000 units',
-    estimatedDelayDays: 0,
-    rootCause: 'Dock delivery within 24 hours',
-  },
-  {
-    id: 'route-alps-stm32',
-    fromNodeId: 'supp-alps',
-    toNodeId: 'mat-stm32',
-    status: 'mitigation',
-    poNumber: 'PROPOSED-MIT-01',
-    itemName: 'STM32 Compatible MCU',
-    quantity: '14,000 units',
-    estimatedDelayDays: -11,
-    rootCause: 'AI sourcing plan: Expedited air route reduces line stop risk to 0%',
-  },
-];
+// Re-export live DTO types matching /api/v1/network/topology
+export type SupplyNode = SupplyNodeDTO;
+export type SupplyRoute = SupplyRouteDTO;
 
 export const SupplyNetworkIntelligence3D: React.FC = () => {
   const navigate = useNavigate();
+  const { liveVersion } = useAuth();
   const mountRef = useRef<HTMLDivElement>(null);
 
-  // UI Interactive States
+  const [topology, setTopology] = useState<NetworkTopologyResponse | null>(null);
   const [selectedNode, setSelectedNode] = useState<SupplyNode | null>(null);
   const [selectedRoute, setSelectedRoute] = useState<SupplyRoute | null>(null);
   const [hoveredNode, setHoveredNode] = useState<SupplyNode | null>(null);
@@ -432,6 +41,30 @@ export const SupplyNetworkIntelligence3D: React.FC = () => {
   const [viewPerspective, setViewPerspective] = useState<'3d' | 'top'>('3d');
   const [showTableView, setShowTableView] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getNetworkTopology('all')
+      .then((res) => {
+        if (active) setTopology(res);
+      })
+      .catch(() => {
+        // Keep previous snapshot on transient error
+      });
+    return () => {
+      active = false;
+    };
+  }, [liveVersion]);
+
+  const networkNodes = topology?.nodes ?? [];
+  const networkRoutes = topology?.routes ?? [];
+  const counts = topology?.counts ?? {
+    totalNodes: networkNodes.length,
+    totalRoutes: networkRoutes.length,
+    atRiskRoutes: networkRoutes.filter((r) => r.status === 'critical' || r.status === 'delayed').length,
+    healthyRoutes: networkRoutes.filter((r) => r.status === 'healthy' || r.status === 'mitigation').length,
+  };
 
   // References for 3D state control
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -448,24 +81,24 @@ export const SupplyNetworkIntelligence3D: React.FC = () => {
 
   // Filtered nodes and routes
   const filteredNodes = useMemo(() => {
-    if (filterMode === 'all') return NETWORK_NODES;
+    if (filterMode === 'all') return networkNodes;
     if (filterMode === 'at-risk') {
-      return NETWORK_NODES.filter(
+      return networkNodes.filter(
         (n) => n.status === 'critical' || n.status === 'delayed' || n.role === 'factory'
       );
     }
-    return NETWORK_NODES.filter(
+    return networkNodes.filter(
       (n) => n.status === 'healthy' || n.status === 'mitigation' || n.role === 'factory'
     );
-  }, [filterMode]);
+  }, [filterMode, networkNodes]);
 
   const filteredRoutes = useMemo(() => {
-    if (filterMode === 'all') return NETWORK_ROUTES;
+    if (filterMode === 'all') return networkRoutes;
     if (filterMode === 'at-risk') {
-      return NETWORK_ROUTES.filter((r) => r.status === 'critical' || r.status === 'delayed');
+      return networkRoutes.filter((r) => r.status === 'critical' || r.status === 'delayed');
     }
-    return NETWORK_ROUTES.filter((r) => r.status === 'healthy' || r.status === 'mitigation');
-  }, [filterMode]);
+    return networkRoutes.filter((r) => r.status === 'healthy' || r.status === 'mitigation');
+  }, [filterMode, networkRoutes]);
 
   // Reset Camera View
   const handleResetView = () => {
@@ -587,7 +220,7 @@ export const SupplyNetworkIntelligence3D: React.FC = () => {
     const nodeGlowRings = new Map<string, THREE.Mesh>();
     const nodeDataMap = new Map<string, SupplyNode>();
 
-    NETWORK_NODES.forEach((node) => {
+    networkNodes.forEach((node) => {
       nodeDataMap.set(node.id, node);
       const isFactory = node.role === 'factory';
       const isMaterial = node.role === 'material';
@@ -662,7 +295,7 @@ export const SupplyNetworkIntelligence3D: React.FC = () => {
 
     const routeObjects: RouteObject[] = [];
 
-    NETWORK_ROUTES.forEach((route) => {
+    networkRoutes.forEach((route) => {
       const fromNode = nodeDataMap.get(route.fromNodeId);
       const toNode = nodeDataMap.get(route.toNodeId);
       if (!fromNode || !toNode) return;
@@ -932,7 +565,7 @@ export const SupplyNetworkIntelligence3D: React.FC = () => {
       });
       renderer.dispose();
     };
-  }, []);
+  }, [networkNodes, networkRoutes]);
 
   return (
     <div
@@ -976,7 +609,7 @@ export const SupplyNetworkIntelligence3D: React.FC = () => {
                   : 'text-white/70 hover:text-white'
               }`}
             >
-              All Routes ({NETWORK_ROUTES.length})
+              All Routes ({counts.totalRoutes})
             </button>
             <button
               onClick={() => setFilterMode('at-risk')}
@@ -986,7 +619,7 @@ export const SupplyNetworkIntelligence3D: React.FC = () => {
                   : 'text-white/70 hover:text-white'
               }`}
             >
-              At-Risk (4)
+              At-Risk ({counts.atRiskRoutes})
             </button>
             <button
               onClick={() => setFilterMode('healthy')}
@@ -996,7 +629,7 @@ export const SupplyNetworkIntelligence3D: React.FC = () => {
                   : 'text-white/70 hover:text-white'
               }`}
             >
-              Healthy (3)
+              Healthy ({counts.healthyRoutes})
             </button>
           </div>
 
@@ -1285,10 +918,18 @@ export const SupplyNetworkIntelligence3D: React.FC = () => {
                   variant="primary"
                   size="sm"
                   className="w-full text-xs"
-                  onClick={() => navigate('/purchase-orders')}
+                  onClick={() =>
+                    navigate(
+                      selectedRoute.poNumber.startsWith('PROPOSED')
+                        ? '/recommendations'
+                        : `/purchase-orders?search=${encodeURIComponent(selectedRoute.poNumber)}`
+                    )
+                  }
                   rightIcon={<ExternalLink className="w-3.5 h-3.5" />}
                 >
-                  Open in Purchase Orders
+                  {selectedRoute.poNumber.startsWith('PROPOSED')
+                    ? 'Open Mitigation Plan'
+                    : 'Open in Purchase Orders'}
                 </NeumorphicButton>
               </div>
             </div>
@@ -1305,7 +946,7 @@ export const SupplyNetworkIntelligence3D: React.FC = () => {
               Accessible Supply Network Data Matrix
             </h4>
             <span className="text-xs text-white/60 font-mono">
-              7 Active Monitored Nodes
+              {counts.totalNodes} Active Monitored Nodes
             </span>
           </div>
 
@@ -1399,7 +1040,7 @@ export const SupplyNetworkIntelligence3D: React.FC = () => {
       <div className="canvas-disclaimer mt-3 flex items-center justify-between text-[11px] text-white/85 border-t border-white/[0.08] pt-2">
         <span className="flex items-center gap-1.5 text-white/90">
           <Info className="w-3.5 h-3.5 text-palette-cyan flex-shrink-0" />
-          <span>Demonstration Simulation Data: Synthetic topology representing manufacturing intake for Detroit Assembly Plant Alpha.</span>
+          <span>Live Topology Data: Derived from PostgreSQL/SQLite supply graph for {topology?.facility.name ?? 'primary facility'}.</span>
         </span>
         <span className="font-mono text-palette-cyan/90 bg-palette-void/70 px-2.5 py-0.5 rounded-md border border-palette-cyan/30 shadow-glow-cyan/10">WebGL 2.0 • 60 FPS Engine</span>
       </div>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Building,
   Bell,
@@ -7,47 +7,122 @@ import {
   Save,
   CheckCircle2,
   Sliders,
-  Layers,
+  RefreshCw,
+  Shield,
+  AlertCircle,
 } from 'lucide-react';
 import { PageHeader } from '../components/common/PageHeader';
 import { GlassPanel } from '../components/common/GlassPanel';
 import { InsetInput } from '../components/common/InsetInput';
 import { NeumorphicButton } from '../components/common/NeumorphicButton';
 import { ThemeToggle } from '../components/common/ThemeToggle';
+import { StatusBadge } from '../components/common/StatusBadge';
+import { api, ApiError, type AuditLogDTO, type ErpConnectionDTO } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 
 export const SettingsPage: React.FC = () => {
-  const [savedBanner, setSavedBanner] = useState(false);
+  const { hasRole, refreshSummary } = useAuth();
+  const isAdmin = hasRole('admin');
 
-  // Form states
-  const [companyName, setCompanyName] = useState('Nexus Dynamics Advanced Manufacturing');
-  const [facilityName, setFacilityName] = useState('Detroit Assembly Plant Alpha');
-  const [primaryERP, setPrimaryERP] = useState('SAP S/4HANA (Cloud Edition)');
+  const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
+  const [companyName, setCompanyName] = useState('');
+  const [facilityName, setFacilityName] = useState('');
+  const [primaryERP, setPrimaryERP] = useState('sap_s4hana');
   const [criticalDaysThreshold, setCriticalDaysThreshold] = useState('7');
   const [warningDaysThreshold, setWarningDaysThreshold] = useState('14');
-
-  // Toggle states
   const [notifyCriticalShortage, setNotifyCriticalShortage] = useState(true);
   const [notifyPoDelay, setNotifyPoDelay] = useState(true);
   const [notifyDailyDigest, setNotifyDailyDigest] = useState(false);
   const [ambientGlow, setAmbientGlow] = useState(true);
   const [microAnimations, setMicroAnimations] = useState(true);
 
-  const handleSaveSettings = () => {
-    setSavedBanner(true);
-    setTimeout(() => setSavedBanner(false), 4000);
+  const [erpConnections, setErpConnections] = useState<ErpConnectionDTO[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogDTO[]>([]);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
+
+  const loadSettings = useCallback(async () => {
+    const [settingsRes, erpRes, auditRes] = await Promise.all([
+      api.getSettings().catch(() => null),
+      api.getErpConnections().catch(() => null),
+      isAdmin ? api.getAuditLogs(10).catch(() => null) : Promise.resolve(null),
+    ]);
+    if (settingsRes) {
+      setCompanyName(settingsRes.companyName);
+      setFacilityName(settingsRes.primaryFacilityName);
+      setPrimaryERP(settingsRes.primaryErpProvider);
+      setCriticalDaysThreshold(String(settingsRes.criticalDaysThreshold));
+      setWarningDaysThreshold(String(settingsRes.warningDaysThreshold));
+      setNotifyCriticalShortage(settingsRes.notifyCriticalShortage);
+      setNotifyPoDelay(settingsRes.notifyPoDelay);
+      setNotifyDailyDigest(settingsRes.notifyDailyDigest);
+      setAmbientGlow(settingsRes.uiAmbientGlow);
+      setMicroAnimations(settingsRes.uiMicroAnimations);
+    }
+    if (erpRes) setErpConnections(erpRes.data);
+    if (auditRes) setAuditLogs(auditRes.data);
+  }, [isAdmin]);
+
+  useEffect(() => {
+    void loadSettings();
+  }, [loadSettings]);
+
+  const handleSaveSettings = async () => {
+    setIsSaving(true);
+    setBanner(null);
+    try {
+      await api.updateSettings({
+        companyName,
+        primaryFacilityName: facilityName,
+        primaryErpProvider: primaryERP,
+        criticalDaysThreshold: Number(criticalDaysThreshold),
+        warningDaysThreshold: Number(warningDaysThreshold),
+        notifyCriticalShortage,
+        notifyPoDelay,
+        notifyDailyDigest,
+        uiAmbientGlow: ambientGlow,
+        uiMicroAnimations: microAnimations,
+      });
+      await Promise.all([refreshSummary(), loadSettings()]);
+      setBanner({ type: 'success', text: 'Preferences saved to database and risk thresholds recalculated.' });
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text: err instanceof ApiError ? err.message : 'Failed to update settings.',
+      });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSyncErp = async (id: string) => {
+    setSyncingId(id);
+    setBanner(null);
+    try {
+      const res = await api.syncErpConnection(id);
+      setBanner({ type: res.ok ? 'success' : 'error', text: res.message });
+      await loadSettings();
+    } catch (err) {
+      setBanner({ type: 'error', text: err instanceof ApiError ? err.message : 'ERP sync failed.' });
+    } finally {
+      setSyncingId(null);
+    }
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 px-4 sm:px-6 lg:px-8 max-w-[1600px] mx-auto">
       <PageHeader
         breadcrumbs={['SupplyShield', 'System Preferences']}
         title="Workspace Configuration & Connectivity"
-        subtitle="Configure risk exposure thresholds, ERP synchronization rules, and inspect monochromatic design tokens."
+        subtitle="Configure live risk detection thresholds, ERP connectors, and inspect backend health & audit history."
         actions={
           <NeumorphicButton
             variant="primary"
             size="md"
-            onClick={handleSaveSettings}
+            isLoading={isSaving}
+            disabled={!isAdmin}
+            onClick={() => void handleSaveSettings()}
             leftIcon={<Save className="w-4 h-4" />}
           >
             Save Preferences
@@ -55,291 +130,235 @@ export const SettingsPage: React.FC = () => {
         }
       />
 
-      {savedBanner && (
-        <div className="p-4 rounded-2xl liquid-glass border border-white/20 text-white flex items-center justify-between text-xs animate-in fade-in duration-200 shadow-xl">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-risk-low flex-shrink-0" />
-            <span className="font-medium">
-              Preferences successfully updated and applied across all modules.
-            </span>
-          </div>
-          <button
-            onClick={() => setSavedBanner(false)}
-            className="text-white/70 hover:text-white font-medium"
-          >
-            Dismiss
-          </button>
+      {!isAdmin && (
+        <div className="p-3 rounded-xl bg-white/[0.04] border border-white/15 text-xs text-white/70">
+          Read-only view: sign in as an <strong className="text-white">admin</strong> user to modify workspace settings or trigger ERP syncs.
         </div>
       )}
 
-      {/* Backend & Architecture Health Indicator */}
-      <GlassPanel className="p-6 border border-palette-cyan/20 bg-palette-indigo/10 shadow-glow-cyan/5">
+      {banner && (
+        <div className={`p-4 rounded-2xl liquid-glass flex items-center justify-between text-xs border ${banner.type === 'success' ? 'border-[#0FD3F2]/40' : 'border-[#921CC0]/40'}`}>
+          <div className="flex items-center gap-2 text-white">
+            {banner.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-[#0FD3F2]" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-[#921CC0]" />
+            )}
+            <span>{banner.text}</span>
+          </div>
+          <button onClick={() => setBanner(null)} className="text-white/70 hover:text-white">Dismiss</button>
+        </div>
+      )}
+
+      <GlassPanel className="p-6 border border-palette-cyan/20 bg-palette-indigo/10">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="flex items-start gap-4">
             <div className="p-3.5 rounded-2xl bg-palette-indigo/30 text-palette-cyan border border-palette-cyan/30 flex-shrink-0">
-              <Database className="w-6 h-6 animate-pulse" />
+              <Database className="w-6 h-6" />
             </div>
             <div>
               <div className="flex items-center gap-2 mb-1">
-                <span className="text-xs font-semibold uppercase tracking-wider text-palette-cyan">
-                  Integration Topology Status
-                </span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-palette-magenta/20 text-palette-magenta border border-palette-magenta/30 font-semibold">
-                  Phase 1: Frontend Client
+                <span className="text-xs font-semibold uppercase tracking-wider text-palette-cyan">Integration Topology Status</span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[#0FD3F2]/15 text-[#0FD3F2] border border-[#0FD3F2]/30 font-semibold">
+                  Phase 2: Live Full-Stack API
                 </span>
               </div>
-              <h3 className="text-base font-semibold text-white">
-                Client-Side Engine Active • Local Telemetry Cache
-              </h3>
+              <h3 className="text-base font-semibold text-white">Fastify API Connected • Persistent SQLite + SSE</h3>
               <p className="text-xs text-white/60 mt-1 max-w-2xl leading-relaxed">
-                All business intelligence, analytics charts, and 3D network nodes operate deterministically in memory. Enterprise ERP gateway connectors synchronize via local storage and state hooks.
+                All KPIs, charts, 3D network topology, imports, escalations, and risk calculations are served live by `/api/v1/*` with persistent storage and role-based access control.
               </p>
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3 min-w-[240px] text-xs">
-            <div className="p-2.5 rounded-xl bg-palette-void/60 border border-white/10">
+            <div className="p-2.5 rounded-xl bg-palette-void/60 border border-[#0FD3F2]/30">
               <span className="text-white/50 block text-[10px]">REST API Gateway</span>
-              <span className="font-mono text-white font-semibold">Client Staging</span>
+              <span className="font-mono text-[#0FD3F2] font-semibold">Live / Port 4000</span>
             </div>
-            <div className="p-2.5 rounded-xl bg-palette-void/60 border border-palette-cyan/30">
-              <span className="text-white/50 block text-[10px]">ERP Integration</span>
-              <span className="font-mono text-palette-cyan font-semibold">Active & Synced</span>
+            <div className="p-2.5 rounded-xl bg-palette-void/60 border border-white/10">
+              <span className="text-white/50 block text-[10px]">ERP Adapters</span>
+              <span className="font-mono text-white font-semibold">{erpConnections.length} Registered</span>
             </div>
           </div>
         </div>
       </GlassPanel>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Company & Facility Profile */}
         <GlassPanel className="p-6 space-y-4">
           <h3 className="text-base font-semibold text-white flex items-center gap-2">
             <Building className="w-4 h-4 text-white/70" />
             Manufacturing Facility Profile
           </h3>
-
           <div className="space-y-4">
-            <InsetInput
-              label="Enterprise Company Name"
-              value={companyName}
-              onChange={(e) => setCompanyName(e.target.value)}
-            />
-
-            <InsetInput
-              label="Primary Manufacturing Facility"
-              value={facilityName}
-              onChange={(e) => setFacilityName(e.target.value)}
-            />
-
+            <InsetInput label="Enterprise Company Name" value={companyName} onChange={(e) => setCompanyName(e.target.value)} disabled={!isAdmin} />
+            <InsetInput label="Primary Manufacturing Facility" value={facilityName} onChange={(e) => setFacilityName(e.target.value)} disabled={!isAdmin} />
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-white/60 uppercase tracking-wider block">
-                Primary ERP Source System
-              </label>
+              <label className="text-xs font-semibold text-white/60 uppercase tracking-wider block">Primary ERP Source System</label>
               <select
                 value={primaryERP}
+                disabled={!isAdmin}
                 onChange={(e) => setPrimaryERP(e.target.value)}
-                className="w-full rounded-xl px-3.5 py-2.5 text-xs text-white bg-[#0B0B0B] border border-white/15 focus:outline-none focus:border-white/40"
+                className="w-full rounded-xl px-3.5 py-2.5 text-xs text-white bg-[#0B0B0B] border border-white/15 focus:outline-none"
               >
-                <option value="SAP S/4HANA (Cloud Edition)">SAP S/4HANA (Cloud Edition)</option>
-                <option value="Oracle NetSuite Enterprise ERP">Oracle NetSuite Enterprise ERP</option>
-                <option value="Microsoft Dynamics 365 Supply Chain">Microsoft Dynamics 365 Supply Chain</option>
-                <option value="Siemens Teamcenter PLM">Siemens Teamcenter PLM</option>
+                <option value="sap_s4hana">SAP S/4HANA (Cloud Edition)</option>
+                <option value="oracle_netsuite">Oracle NetSuite Enterprise ERP</option>
+                <option value="dynamics_365">Microsoft Dynamics 365 Supply Chain</option>
+                <option value="siemens_teamcenter">Siemens Teamcenter PLM</option>
+                <option value="csv_manual">Manual CSV / JSON Ingestion</option>
               </select>
             </div>
           </div>
         </GlassPanel>
 
-        {/* Risk Thresholds Engine */}
         <GlassPanel className="p-6 space-y-4">
           <h3 className="text-base font-semibold text-white flex items-center gap-2">
             <Sliders className="w-4 h-4 text-white/70" />
             AI Risk Detection Thresholds
           </h3>
-
           <div className="space-y-4">
             <InsetInput
               label="Critical Shortage Threshold (Days of Coverage)"
               type="number"
               value={criticalDaysThreshold}
+              disabled={!isAdmin}
               onChange={(e) => setCriticalDaysThreshold(e.target.value)}
-              helperText="Materials falling below this coverage trigger emergency notifications."
+              helperText="Saving immediately recalculates material buckets and alerts."
             />
-
             <InsetInput
               label="Warning Buffer Threshold (Days of Coverage)"
               type="number"
               value={warningDaysThreshold}
+              disabled={!isAdmin}
               onChange={(e) => setWarningDaysThreshold(e.target.value)}
-              helperText="Schedules recommendation scan for alternate sourcing options."
+              helperText="Must be greater than the critical threshold."
             />
           </div>
         </GlassPanel>
 
-        {/* Notification Preferences */}
         <GlassPanel className="p-6 space-y-4">
           <h3 className="text-base font-semibold text-white flex items-center gap-2">
             <Bell className="w-4 h-4 text-white/70" />
-            Alerts & Escalations
+            Alerts &amp; Escalations
           </h3>
-
           <div className="space-y-3">
-            <div className="flex items-center justify-between p-3 rounded-xl bg-white/[0.03] border border-white/10">
+            <label className="flex items-center justify-between p-3 rounded-xl bg-white/[0.03] border border-white/10 cursor-pointer">
               <div>
                 <p className="text-xs font-semibold text-white">Emergency Shortage Alerts</p>
-                <p className="text-[11px] text-white/60">
-                  Broadcast immediate alerts when stock buffer drops below {criticalDaysThreshold} days
-                </p>
+                <p className="text-[11px] text-white/60">Alert when coverage drops below {criticalDaysThreshold} days</p>
               </div>
-              <input
-                type="checkbox"
-                checked={notifyCriticalShortage}
-                onChange={(e) => setNotifyCriticalShortage(e.target.checked)}
-                className="w-4 h-4 accent-white rounded cursor-pointer"
-              />
-            </div>
-
-            <div className="flex items-center justify-between p-3 rounded-xl bg-white/[0.03] border border-white/10">
+              <input type="checkbox" checked={notifyCriticalShortage} disabled={!isAdmin} onChange={(e) => setNotifyCriticalShortage(e.target.checked)} className="w-4 h-4 accent-[#0FD3F2]" />
+            </label>
+            <label className="flex items-center justify-between p-3 rounded-xl bg-white/[0.03] border border-white/10 cursor-pointer">
               <div>
                 <p className="text-xs font-semibold text-white">Purchase Order Delay Notifications</p>
-                <p className="text-[11px] text-white/60">
-                  Notify when freight carrier ETA deviates by more than 48 hours
-                </p>
+                <p className="text-[11px] text-white/60">Alert when carrier ETA slips past 48 hours</p>
               </div>
-              <input
-                type="checkbox"
-                checked={notifyPoDelay}
-                onChange={(e) => setNotifyPoDelay(e.target.checked)}
-                className="w-4 h-4 accent-white rounded cursor-pointer"
-              />
-            </div>
-
-            <div className="flex items-center justify-between p-3 rounded-xl bg-white/[0.03] border border-white/10">
+              <input type="checkbox" checked={notifyPoDelay} disabled={!isAdmin} onChange={(e) => setNotifyPoDelay(e.target.checked)} className="w-4 h-4 accent-[#0FD3F2]" />
+            </label>
+            <label className="flex items-center justify-between p-3 rounded-xl bg-white/[0.03] border border-white/10 cursor-pointer">
               <div>
                 <p className="text-xs font-semibold text-white">Daily Executive Digest</p>
-                <p className="text-[11px] text-white/60">
-                  Send aggregated risk summary to Dr. Rostova at 07:00 EST
-                </p>
+                <p className="text-[11px] text-white/60">Scheduled morning risk summary</p>
               </div>
-              <input
-                type="checkbox"
-                checked={notifyDailyDigest}
-                onChange={(e) => setNotifyDailyDigest(e.target.checked)}
-                className="w-4 h-4 accent-white rounded cursor-pointer"
-              />
-            </div>
+              <input type="checkbox" checked={notifyDailyDigest} disabled={!isAdmin} onChange={(e) => setNotifyDailyDigest(e.target.checked)} className="w-4 h-4 accent-[#0FD3F2]" />
+            </label>
           </div>
         </GlassPanel>
 
-        {/* Appearance & Lighting */}
         <GlassPanel className="p-6 space-y-4">
           <h3 className="text-base font-semibold text-white flex items-center gap-2">
             <Eye className="w-4 h-4 text-white/70" />
-            Appearance & Visual Experience
+            Appearance &amp; Visual Experience
           </h3>
-
           <div className="space-y-3">
-            {/* Design Tokens Palette Swatches */}
-            <div className="p-4 rounded-xl bg-palette-void/50 border border-palette-cyan/25 space-y-3 shadow-glow-cyan/5">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-xs font-semibold text-palette-cyan flex items-center gap-1.5">
-                    <Layers className="w-3.5 h-3.5 text-palette-cyan" />
-                    Feather Chromatic Color System (7 Swatches)
-                  </p>
-                  <p className="text-[11px] text-white/60">
-                    Dual-pole iridescent spectrum bridging Electric Magenta (#921CC0) and Electric Neon Cyan (#0FD3F2)
-                  </p>
-                </div>
-                <span className="px-2.5 py-0.5 rounded text-[10px] font-mono font-bold bg-gradient-to-r from-palette-cyan via-palette-cerulean to-palette-magenta text-white shadow-glow-cyan">
-                  ACTIVE
-                </span>
-              </div>
-
-              {/* Feather Spectrum Ribbon */}
-              <div className="h-3 w-full rounded-full bg-gradient-to-r from-[#921CC0] via-[#4C128A] via-[#171665] via-[#1D0445] via-[#082495] via-[#007CB8] to-[#0FD3F2] shadow-glow-feather" />
-
-              {/* 7 Individual Swatch Tiles */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 pt-1">
-                <div className="p-2 rounded-lg bg-black/60 border border-white/10 hover:border-[#921CC0] transition-colors text-center">
-                  <div className="w-full h-6 rounded bg-[#921CC0] mb-1.5 shadow-[0_0_10px_rgba(146,28,192,0.5)]" />
-                  <span className="text-[10px] font-semibold text-white block">1. Magenta</span>
-                  <span className="text-[9px] font-mono text-palette-magenta block">#921CC0</span>
-                </div>
-                <div className="p-2 rounded-lg bg-black/60 border border-white/10 hover:border-[#4C128A] transition-colors text-center">
-                  <div className="w-full h-6 rounded bg-[#4C128A] mb-1.5" />
-                  <span className="text-[10px] font-semibold text-white block">2. Royal Violet</span>
-                  <span className="text-[9px] font-mono text-white/60 block">#4C128A</span>
-                </div>
-                <div className="p-2 rounded-lg bg-black/60 border border-white/10 hover:border-[#171665] transition-colors text-center">
-                  <div className="w-full h-6 rounded bg-[#171665] mb-1.5 border border-white/10" />
-                  <span className="text-[10px] font-semibold text-white block">3. Indigo</span>
-                  <span className="text-[9px] font-mono text-white/60 block">#171665</span>
-                </div>
-                <div className="p-2 rounded-lg bg-black/60 border border-white/10 hover:border-[#1D0445] transition-colors text-center">
-                  <div className="w-full h-6 rounded bg-[#1D0445] mb-1.5 border border-white/10" />
-                  <span className="text-[10px] font-semibold text-white block">4. Midnight Void</span>
-                  <span className="text-[9px] font-mono text-white/60 block">#1D0445</span>
-                </div>
-                <div className="p-2 rounded-lg bg-black/60 border border-white/10 hover:border-[#082495] transition-colors text-center">
-                  <div className="w-full h-6 rounded bg-[#082495] mb-1.5" />
-                  <span className="text-[10px] font-semibold text-white block">5. Cobalt</span>
-                  <span className="text-[9px] font-mono text-white/60 block">#082495</span>
-                </div>
-                <div className="p-2 rounded-lg bg-black/60 border border-white/10 hover:border-[#007CB8] transition-colors text-center">
-                  <div className="w-full h-6 rounded bg-[#007CB8] mb-1.5 shadow-[0_0_10px_rgba(0,124,184,0.4)]" />
-                  <span className="text-[10px] font-semibold text-white block">6. Cerulean</span>
-                  <span className="text-[9px] font-mono text-palette-cerulean block">#007CB8</span>
-                </div>
-                <div className="p-2 rounded-lg bg-black/60 border border-white/10 hover:border-[#0FD3F2] transition-colors text-center">
-                  <div className="w-full h-6 rounded bg-[#0FD3F2] mb-1.5 shadow-[0_0_12px_rgba(15,211,242,0.6)]" />
-                  <span className="text-[10px] font-semibold text-white block">7. Neon Cyan</span>
-                  <span className="text-[9px] font-mono text-palette-cyan block font-bold">#0FD3F2</span>
-                </div>
-              </div>
-            </div>
-
             <div className="flex items-center justify-between p-3 rounded-xl bg-white/[0.03] border border-white/10">
               <div>
                 <p className="text-xs font-semibold text-white">Interface Theme Mode</p>
-                <p className="text-[11px] text-white/60">
-                  Switch between deep space obsidian and frosted ceramic light
-                </p>
+                <p className="text-[11px] text-white/60">Switch obsidian dark and ceramic light modes</p>
               </div>
               <ThemeToggle variant="pill" />
             </div>
-
-            <div className="flex items-center justify-between p-3 rounded-xl bg-white/[0.03] border border-white/10">
+            <label className="flex items-center justify-between p-3 rounded-xl bg-white/[0.03] border border-white/10 cursor-pointer">
               <div>
                 <p className="text-xs font-semibold text-white">Specular Surface Sheen</p>
-                <p className="text-[11px] text-white/60">
-                  Dual-edge iridescent gradient borders mirroring feather color coordinates
-                </p>
+                <p className="text-[11px] text-white/60">Dual-pole magenta/cyan specular borders</p>
               </div>
-              <input
-                type="checkbox"
-                checked={ambientGlow}
-                onChange={(e) => setAmbientGlow(e.target.checked)}
-                className="w-4 h-4 accent-[#0FD3F2] rounded cursor-pointer"
-              />
-            </div>
-
-            <div className="flex items-center justify-between p-3 rounded-xl bg-white/[0.03] border border-white/10">
+              <input type="checkbox" checked={ambientGlow} disabled={!isAdmin} onChange={(e) => setAmbientGlow(e.target.checked)} className="w-4 h-4 accent-[#0FD3F2]" />
+            </label>
+            <label className="flex items-center justify-between p-3 rounded-xl bg-white/[0.03] border border-white/10 cursor-pointer">
               <div>
                 <p className="text-xs font-semibold text-white">Interactive Micro-Animations</p>
-                <p className="text-[11px] text-white/60">
-                  Smooth hover elevations, radar telemetry pulses, and drawer slide transitions
-                </p>
+                <p className="text-[11px] text-white/60">Hover elevations and telemetry pulses</p>
               </div>
-              <input
-                type="checkbox"
-                checked={microAnimations}
-                onChange={(e) => setMicroAnimations(e.target.checked)}
-                className="w-4 h-4 accent-[#0FD3F2] rounded cursor-pointer"
-              />
-            </div>
+              <input type="checkbox" checked={microAnimations} disabled={!isAdmin} onChange={(e) => setMicroAnimations(e.target.checked)} className="w-4 h-4 accent-[#0FD3F2]" />
+            </label>
           </div>
         </GlassPanel>
       </div>
+
+      {/* Live ERP Connections */}
+      <GlassPanel className="p-6 space-y-4">
+        <h3 className="text-base font-semibold text-white flex items-center gap-2">
+          <Database className="w-4 h-4 text-[#0FD3F2]" />
+          ERP &amp; PLM Connector Registry
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {erpConnections.map((conn) => (
+            <div key={conn.id} className="p-4 rounded-xl bg-white/[0.03] border border-white/10 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-white truncate">{conn.displayName}</p>
+                <p className="text-[10px] font-mono text-white/50 truncate">{conn.baseUrl || 'Not configured'}</p>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <StatusBadge
+                    status={conn.lastSyncStatus === 'success' ? 'on_track' : conn.lastSyncStatus === 'warning' ? 'warning' : 'info'}
+                    label={conn.lastSyncStatus || 'idle'}
+                    size="sm"
+                  />
+                </div>
+              </div>
+              {isAdmin && (
+                <NeumorphicButton
+                  variant="secondary"
+                  size="sm"
+                  isLoading={syncingId === conn.id}
+                  leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+                  onClick={() => void handleSyncErp(conn.id)}
+                >
+                  Sync
+                </NeumorphicButton>
+              )}
+            </div>
+          ))}
+        </div>
+      </GlassPanel>
+
+      {/* Admin Audit Log */}
+      {isAdmin && (
+        <GlassPanel className="p-6 space-y-4">
+          <h3 className="text-base font-semibold text-white flex items-center gap-2">
+            <Shield className="w-4 h-4 text-[#0FD3F2]" />
+            Recent Audit Logs
+          </h3>
+          {auditLogs.length === 0 ? (
+            <p className="text-xs text-white/50">No state mutations recorded yet.</p>
+          ) : (
+            <div className="divide-y divide-white/[0.06] text-xs">
+              {auditLogs.map((log) => (
+                <div key={log.id} className="py-2.5 flex items-center justify-between gap-3">
+                  <div>
+                    <span className="font-mono text-[#0FD3F2] font-medium">{log.action}</span>
+                    <span className="text-white/50 ml-2">{log.entityType} {log.entityId ?? ''}</span>
+                  </div>
+                  <div className="text-right font-mono text-[11px] text-white/50">
+                    <span>{log.actorEmail ?? 'system'}</span>
+                    <span className="ml-2">{log.createdAt.slice(0, 19)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </GlassPanel>
+      )}
     </div>
   );
 };

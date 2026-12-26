@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Menu,
   Search,
@@ -9,10 +9,12 @@ import {
   ChevronDown,
   Clock,
   Sparkles,
+  LogOut,
 } from 'lucide-react';
 import { ThemeToggle } from '../common/ThemeToggle';
 import { SupplyShieldLogo } from '../common/SupplyShieldLogo';
-import { mockNotifications } from '../../data/mockData';
+import { api } from '../../lib/api';
+import { useAuth } from '../../context/AuthContext';
 import { NotificationItem } from '../../types';
 import { useNavigate, useLocation, NavLink } from 'react-router-dom';
 
@@ -27,11 +29,25 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const navigate = useNavigate();
   const location = useLocation();
-  const [notifications, setNotifications] = useState<NotificationItem[]>(mockNotifications);
+  const { user, logout, liveVersion, isStreamConnected } = useAuth();
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
+
+  const loadNotifications = useCallback(async () => {
+    try {
+      const res = await api.getNotifications();
+      setNotifications(res.data);
+    } catch {
+      // Keep previous list on transient failure
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadNotifications();
+  }, [loadNotifications, liveVersion]);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
@@ -48,18 +64,46 @@ export const Header: React.FC<HeaderProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const markAllRead = () => {
+  const markAllRead = async () => {
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    try {
+      await api.markAllNotificationsRead();
+    } catch {
+      void loadNotifications();
+    }
   };
 
-  const handleNotificationClick = (item: NotificationItem) => {
+  const handleNotificationClick = async (item: NotificationItem) => {
     setNotifications((prev) =>
       prev.map((n) => (n.id === item.id ? { ...n, read: true } : n))
     );
     setIsNotifOpen(false);
+    try {
+      await api.markNotificationRead(item.id);
+    } catch {
+      // Ignore error
+    }
     if (item.linkTo) {
       navigate(item.linkTo);
     }
+  };
+
+  const initials = (user?.fullName ?? 'SS')
+    .split(/\s+/)
+    .filter((w) => !w.endsWith('.'))
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() ?? '')
+    .join('') || 'SS';
+
+  const formatTimestamp = (ts: string) => {
+    const parsed = Date.parse(ts);
+    if (Number.isNaN(parsed)) return ts;
+    const mins = Math.max(0, Math.round((Date.now() - parsed) / 60000));
+    if (mins < 1) return 'Just now';
+    if (mins < 60) return `${mins}m ago`;
+    const hrs = Math.round(mins / 60);
+    if (hrs < 24) return `${hrs}h ago`;
+    return `${Math.round(hrs / 24)}d ago`;
   };
 
   const navLinks = [
@@ -133,9 +177,11 @@ export const Header: React.FC<HeaderProps> = ({
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#0FD3F2] opacity-75" />
             <span className="relative inline-flex rounded-full h-2 w-2 bg-[#0FD3F2] ring-2 ring-[#1D0445]" />
           </span>
-          <span className="text-xs font-medium text-white">Live Telemetry</span>
-          <span className="text-[10px] text-[#0FD3F2] border-l border-white/10 pl-2 font-mono">
-            Detroit Alpha
+          <span className="text-xs font-medium text-white">
+            {isStreamConnected ? 'Live Telemetry' : 'API Connected'}
+          </span>
+          <span className="text-[10px] text-[#0FD3F2] border-l border-white/10 pl-2 font-mono truncate max-w-[140px]">
+            {user?.primaryFacilityName || 'Detroit Alpha'}
           </span>
         </div>
 
@@ -209,7 +255,7 @@ export const Header: React.FC<HeaderProps> = ({
                         </p>
                         <span className="text-[10px] text-white/40 flex-shrink-0 flex items-center gap-1">
                           <Clock className="w-2.5 h-2.5" />
-                          {item.timestamp}
+                          {formatTimestamp(item.timestamp)}
                         </span>
                       </div>
                       <p className="text-xs text-white/60 mt-1 line-clamp-2 leading-relaxed">
@@ -243,14 +289,14 @@ export const Header: React.FC<HeaderProps> = ({
             className="flex items-center gap-2.5 p-1.5 pr-2.5 rounded-2xl glass-control text-left"
           >
             <div className="relative w-8 h-8 rounded-xl bg-white/[0.12] border border-white/20 p-[1.5px] shadow-[0_0_10px_rgba(255,255,255,0.15)] flex items-center justify-center font-mono font-medium text-xs text-white">
-              ER
+              {initials}
               <span className="absolute bottom-0 right-0 w-2 h-2 rounded-full bg-white ring-2 ring-[#050505]" />
             </div>
             <div className="hidden 2xl:block">
               <p className="text-xs font-medium text-white leading-tight">
-                Dr. Elena Rostova
+                {user?.fullName || 'SupplyShield User'}
               </p>
-              <p className="text-[10px] text-white/50">VP Procurement</p>
+              <p className="text-[10px] text-white/50">{user?.title || user?.role}</p>
             </div>
             <ChevronDown className="w-3 h-3 text-white/50" />
           </button>
@@ -258,10 +304,10 @@ export const Header: React.FC<HeaderProps> = ({
           {isProfileOpen && (
             <div className="absolute right-0 mt-3 w-64 rounded-2xl liquid-glass-strong border border-white/20 shadow-[0_20px_50px_rgba(0,0,0,0.95)] p-2 z-50 animate-in fade-in zoom-in-95 duration-150">
               <div className="px-3 py-2.5 border-b border-white/[0.06]">
-                <p className="text-xs font-medium text-white">Dr. Elena Rostova</p>
-                <p className="text-[11px] text-white/50">elena.rostova@supplyshield.io</p>
-                <div className="mt-2 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/10 text-white/90 border border-white/20 text-[10px] font-mono">
-                  <span>Role: Lead Procurement Admin</span>
+                <p className="text-xs font-medium text-white">{user?.fullName}</p>
+                <p className="text-[11px] text-white/50">{user?.email}</p>
+                <div className="mt-2 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/10 text-white/90 border border-white/20 text-[10px] font-mono uppercase">
+                  <span>Role: {user?.role}</span>
                 </div>
               </div>
 
@@ -286,11 +332,21 @@ export const Header: React.FC<HeaderProps> = ({
                   <Sparkles className="w-3.5 h-3.5 text-white/80" />
                   Data Sources & ERP Connectors
                 </button>
+                <button
+                  onClick={() => {
+                    setIsProfileOpen(false);
+                    void logout();
+                  }}
+                  className="w-full text-left px-3 py-2 text-xs text-[#FF6B6B] hover:bg-white/[0.06] rounded-xl flex items-center gap-2 transition-colors"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Sign Out
+                </button>
               </div>
 
               <div className="pt-2 border-t border-white/[0.06] px-3 py-2 text-[10px] text-white/50 flex items-center justify-between font-mono">
-                <span>Facility: Detroit Alpha</span>
-                <span className="text-white font-medium">ERP Sync OK</span>
+                <span className="truncate max-w-[130px]">{user?.primaryFacilityName || 'Detroit Alpha'}</span>
+                <span className="text-[#0FD3F2] font-medium">API OK</span>
               </div>
             </div>
           )}

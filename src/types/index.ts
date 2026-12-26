@@ -1,8 +1,31 @@
 export type RiskLevel = 'low' | 'medium' | 'high' | 'critical';
 
-export type POStatus = 'on_track' | 'delayed' | 'critical' | 'received';
+export type POStatus = 'draft' | 'on_track' | 'delayed' | 'critical' | 'received' | 'cancelled';
 
 export type ReplenishmentStatus = 'in_transit' | 'delayed' | 'shortage' | 'healthy';
+
+export type UserRole = 'admin' | 'buyer' | 'analyst' | 'viewer';
+
+export interface AuthUser {
+  id: string;
+  organizationId: string;
+  organizationName?: string;
+  primaryFacilityName?: string;
+  email: string;
+  fullName: string;
+  title?: string | null;
+  role: UserRole;
+}
+
+export interface ShipmentEvent {
+  id: string;
+  eventType: string;
+  location?: string | null;
+  progressPct?: number | null;
+  etaRevision?: string | null;
+  note?: string | null;
+  occurredAt: string;
+}
 
 export interface PurchaseOrder {
   id: string;

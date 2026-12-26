@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { ThemeToggle } from '../common/ThemeToggle';
 import { SupplyShieldLogo } from '../common/SupplyShieldLogo';
+import { useAuth } from '../../context/AuthContext';
 
 interface SidebarProps {
   isOpen: boolean;
@@ -24,6 +25,8 @@ interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
   const location = useLocation();
+  const { summary, isStreamConnected } = useAuth();
+  const badges = summary?.badges;
 
   const navItems = [
     {
@@ -36,35 +39,38 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
       path: '/imports',
       label: 'Data Imports',
       icon: UploadCloud,
-      badge: 'CSV/ERP',
+      badge: 'CSV/JSON',
       badgeColor: 'text-white/70 bg-white/5 border-white/10',
     },
     {
       path: '/purchase-orders',
       label: 'Purchase Orders',
       icon: FileSpreadsheet,
-      badge: '2 Delayed',
+      badge: badges ? `${badges.purchaseOrdersDelayed} Delayed` : undefined,
       badgeColor: 'text-[#E5A53D] bg-[#E5A53D]/10 border-[#E5A53D]/25',
     },
     {
       path: '/inventory-risks',
       label: 'Inventory Risks',
       icon: AlertTriangle,
-      badge: 'Critical',
-      badgeColor: 'text-[#FF6B6B] bg-[#FF6B6B]/10 border-[#FF6B6B]/25',
+      badge: badges?.inventoryStatus,
+      badgeColor:
+        badges?.inventoryStatus === 'Healthy'
+          ? 'text-[#0FD3F2] bg-[#0FD3F2]/10 border-[#0FD3F2]/25'
+          : 'text-[#FF6B6B] bg-[#FF6B6B]/10 border-[#FF6B6B]/25',
     },
     {
       path: '/suppliers',
       label: 'Suppliers',
       icon: Building2,
-      badge: '7 Monitored',
+      badge: badges ? `${badges.monitoredSuppliers} Monitored` : undefined,
       badgeColor: 'text-white/70 bg-white/5 border-white/10',
     },
     {
       path: '/recommendations',
       label: 'Recommendations',
       icon: Sparkles,
-      badge: '3 Plans',
+      badge: badges ? `${badges.activePlans} Plans` : undefined,
       badgeColor: 'text-white bg-white/10 border-white/20',
     },
     {
@@ -186,20 +192,20 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
                 </span>
               </div>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#0FD3F2]/15 text-[#0FD3F2] border border-[#0FD3F2]/30 shadow-[0_0_8px_rgba(15,211,242,0.3)]">
-                LIVE
+                {isStreamConnected ? 'LIVE' : 'SYNC'}
               </span>
             </div>
 
             <p className="text-[11px] text-white/60 leading-tight">
-              Autonomous threat scanner monitoring 7 Tier-1 vendors & 3,840 SKUs.
+              Monitoring {summary?.kpis.connectedSuppliers ?? 0} vendors & {summary?.kpis.monitoredSkus ?? 0} active SKUs via live API.
             </p>
 
             <div className="mt-3 pt-2.5 border-t border-white/[0.06] flex items-center justify-between text-[10px] text-white/50 font-mono">
               <div className="flex items-center gap-1.5">
                 <ShieldCheck className="w-3 h-3 text-[#0FD3F2]" />
-                <span className="text-[#0FD3F2]/90">Integrity: 99.8%</span>
+                <span className="text-[#0FD3F2]/90">Integrity: {summary?.integrityPct ?? 99.8}%</span>
               </div>
-              <span className="text-white/40">v1.2.0-EA</span>
+              <span className="text-white/40">v1.2.0-LIVE</span>
             </div>
           </div>
         </div>

@@ -110,6 +110,22 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
       glow: '',
       defaultLabel: 'Delivered',
     },
+    draft: {
+      text: 'text-white/85',
+      bg: 'bg-white/10',
+      border: 'border-white/25',
+      dot: 'bg-white/75',
+      glow: '',
+      defaultLabel: 'Draft PO',
+    },
+    cancelled: {
+      text: 'text-white/50',
+      bg: 'bg-white/5',
+      border: 'border-white/15',
+      dot: 'bg-white/40',
+      glow: '',
+      defaultLabel: 'Cancelled',
+    },
     in_transit: {
       text: 'text-[#0FD3F2]',
       bg: 'bg-[#0FD3F2]/15',

@@ -51,24 +51,35 @@ import { SupplyShieldLogo } from '../components/common/SupplyShieldLogo';
 import { ThemeToggle } from '../components/common/ThemeToggle';
 import { SupplyNetworkIntelligence3D } from '../components/3d/SupplyNetworkIntelligence3D';
 import {
-  mockPurchaseOrders,
-  mockMaterialRisks,
-  mockSuppliers,
-  deliveryPerformanceChartData,
-  supplierRiskDistributionData,
-  inventoryCoverageDemandData,
-  shortageExposureTrendData,
-} from '../data/mockData';
+  api,
+  type OverviewChartsResponse,
+} from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 import { MaterialRisk } from '../types';
 
 export const OverviewPage: React.FC = () => {
   const navigate = useNavigate();
+  const { summary, refreshSummary, liveVersion } = useAuth();
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [refreshKey, setRefreshKey] = useState(0);
+  const [charts, setCharts] = useState<OverviewChartsResponse | null>(null);
+  const [materials, setMaterials] = useState<MaterialRisk[]>([]);
   const [activeSection, setActiveSection] = useState<'hero' | 'network' | 'analytics' | 'command'>('hero');
   const [showRightNotifTooltip, setShowRightNotifTooltip] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
+
+  const loadOverviewData = async () => {
+    const [chartsRes, materialsRes] = await Promise.all([
+      api.getOverviewCharts().catch(() => null),
+      api.getMaterials().catch(() => null),
+    ]);
+    if (chartsRes) setCharts(chartsRes);
+    if (materialsRes) setMaterials(materialsRes.data);
+  };
+
+  useEffect(() => {
+    void loadOverviewData();
+  }, [liveVersion]);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -103,37 +114,33 @@ export const OverviewPage: React.FC = () => {
     }
   };
 
-  const handleRefresh = () => {
+  const handleRefresh = async () => {
     setIsRefreshing(true);
-    setTimeout(() => {
+    try {
+      await api.refreshOverview().catch(() => null);
+      await Promise.all([refreshSummary(), loadOverviewData()]);
+    } finally {
       setIsRefreshing(false);
-      setRefreshKey((k) => k + 1);
-    }, 600);
+    }
   };
 
-  const criticalMaterials = mockMaterialRisks.filter(
+  const criticalMaterials = materials.filter(
     (m) => m.replenishmentStatus === 'shortage' || m.replenishmentStatus === 'delayed'
   );
 
-  const upcomingDeliveries = [...mockPurchaseOrders]
-    .filter((po) => po.status !== 'received')
-    .sort((a, b) => new Date(a.revisedDeliveryDate).getTime() - new Date(b.revisedDeliveryDate).getTime())
-    .slice(0, 4);
-
-  const highestRiskSuppliers = mockSuppliers
-    .filter((s) => s.riskLevel === 'critical' || s.riskLevel === 'high')
-    .slice(0, 3);
-
-  // Sparkline data for Risk Monitor card
-  const riskSparklineData = [
-    { day: 'M', val: 32 },
-    { day: 'T', val: 45 },
-    { day: 'W', val: 58 },
-    { day: 'T', val: 52 },
-    { day: 'F', val: 78 },
-    { day: 'S', val: 68 },
-    { day: 'S', val: 84 },
-  ];
+  const upcomingDeliveries = summary?.upcomingDeliveries ?? [];
+  const highestRiskSuppliers = summary?.highestRiskSuppliers ?? [];
+  const kpis = summary?.kpis;
+  const topRec = summary?.topRecommendation;
+  const deliveryPerformanceChartData = charts?.deliveryPerformance ?? [];
+  const supplierRiskDistributionData = charts?.supplierRiskDistribution ?? [];
+  const inventoryCoverageDemandData = charts?.inventoryCoverageDemand ?? [];
+  const shortageExposureTrendData = (charts?.shortageExposureTrend ?? []).map((w) => ({
+    ...w,
+    exposureK: Math.round(w.exposureValue / 1000),
+    mitigatedK: Math.round(w.mitigatedValue / 1000),
+  }));
+  const riskSparklineData = charts?.riskSparkline ?? [];
 
   const materialColumns: Column<MaterialRisk>[] = [
     {
@@ -219,7 +226,7 @@ export const OverviewPage: React.FC = () => {
   ];
 
   return (
-    <div key={refreshKey} ref={containerRef} className="relative w-full overflow-hidden space-y-24 pb-24">
+    <div ref={containerRef} className="relative w-full overflow-hidden space-y-24 pb-24">
       {/* ========================================================
           VERTICAL FLOATING SECTION PROGRESS NAVIGATOR (Right Edge)
          ======================================================== */}
@@ -466,9 +473,9 @@ export const OverviewPage: React.FC = () => {
                   </span>
                   <div className="flex items-baseline gap-1 mt-1">
                     <span className="text-xl font-mono font-medium text-[#0FD3F2]">
-                      {mockSuppliers.length}
+                      {kpis?.connectedSuppliers ?? 0}
                     </span>
-                    <span className="text-[10px] text-white/40">Tier-1 Partners</span>
+                    <span className="text-[10px] text-white/40">Tier-1/2 Partners</span>
                   </div>
                 </div>
 
@@ -478,7 +485,7 @@ export const OverviewPage: React.FC = () => {
                   </span>
                   <div className="flex items-baseline gap-1 mt-1">
                     <span className="text-xl font-mono font-medium text-[#007CB8]">
-                      {mockPurchaseOrders.filter((po) => po.status !== 'received').length}
+                      {kpis?.openPurchaseOrders ?? 0}
                     </span>
                     <span className="text-[10px] text-white/40">In-Transit</span>
                   </div>
@@ -563,15 +570,19 @@ export const OverviewPage: React.FC = () => {
                   <div className="flex-1">
                     <h4 className="text-xs font-medium text-white flex items-center justify-between group-hover:text-[#921CC0] transition-colors">
                       <span>AI Intelligence</span>
-                      <span className="text-[10px] font-mono text-[#921CC0]">3 Proposals</span>
+                      <span className="text-[10px] font-mono text-[#921CC0]">
+                        {kpis?.activeRecommendations ?? 0} Proposals
+                      </span>
                     </h4>
                     <p className="text-[11px] text-white/60 mt-0.5 leading-snug">
                       Turn supply-chain signals into actionable procurement insights.
                     </p>
-                    <div className="mt-2 text-[10px] font-mono text-white/80 bg-black/40 px-2 py-1 rounded border border-white/10 flex items-center justify-between">
-                      <span>Alps Alpine Expedited Air</span>
-                      <span className="text-[#0FD3F2] font-semibold">Saves 11d</span>
-                    </div>
+                    {topRec && (
+                      <div className="mt-2 text-[10px] font-mono text-white/80 bg-black/40 px-2 py-1 rounded border border-white/10 flex items-center justify-between">
+                        <span className="truncate max-w-[180px]">{topRec.recommendedSupplier}</span>
+                        <span className="text-[#0FD3F2] font-semibold">Saves {topRec.leadTimeImprovementDays}d</span>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -721,20 +732,17 @@ export const OverviewPage: React.FC = () => {
                 </ResponsiveContainer>
               </div>
 
-              {/* Feather Palette Pie Legend */}
+              {/* Live Pie Legend (single source of truth from API) */}
               <div className="w-full sm:w-1/2 space-y-2.5">
-                {[
-                  { name: 'Low Risk', value: 45, color: '#0FD3F2' },
-                  { name: 'Moderate Risk', value: 30, color: '#007CB8' },
-                  { name: 'High Risk', value: 15, color: '#4C128A' },
-                  { name: 'Critical Delay', value: 10, color: '#921CC0' },
-                ].map((item) => (
+                {supplierRiskDistributionData.map((item) => (
                   <div key={item.name} className="flex items-center justify-between text-xs">
                     <div className="flex items-center gap-2">
                       <span className="w-2.5 h-2.5 rounded-full shadow-sm" style={{ backgroundColor: item.color }} />
                       <span className="text-white/70">{item.name}</span>
                     </div>
-                    <span className="font-mono font-medium text-white">{item.value}%</span>
+                    <span className="font-mono font-medium text-white">
+                      {item.value}% <span className="text-white/40 text-[10px]">({item.count})</span>
+                    </span>
                   </div>
                 ))}
               </div>
@@ -764,7 +772,7 @@ export const OverviewPage: React.FC = () => {
                 <Tooltip content={<CustomChartTooltip valueSuffix=" units" />} />
                 <Area
                   type="monotone"
-                  dataKey="stock"
+                  dataKey="currentStock"
                   name="Projected Inventory"
                   stroke="#0FD3F2"
                   strokeWidth={2}
@@ -773,7 +781,7 @@ export const OverviewPage: React.FC = () => {
                 />
                 <Area
                   type="monotone"
-                  dataKey="safetyBuffer"
+                  dataKey="safetyThreshold"
                   name="Safety Stock Buffer"
                   stroke="#921CC0"
                   strokeWidth={1.5}
@@ -796,8 +804,8 @@ export const OverviewPage: React.FC = () => {
                 <XAxis dataKey="week" stroke="rgba(255,255,255,0.4)" fontSize={11} tickLine={false} />
                 <YAxis stroke="rgba(255,255,255,0.4)" fontSize={11} tickLine={false} unit="k" />
                 <Tooltip content={<CustomChartTooltip valuePrefix="$" valueSuffix="k" />} />
-                <Bar dataKey="exposure" name="Exposure Liability" fill="#921CC0" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="mitigated" name="Mitigated Savings" fill="#0FD3F2" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="exposureK" name="Exposure Liability" fill="#921CC0" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="mitigatedK" name="Mitigated Savings" fill="#0FD3F2" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </ChartPanel>
@@ -848,14 +856,14 @@ export const OverviewPage: React.FC = () => {
         {/* 4 Core KPI Metric Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
           <MetricCard
-            title="Open Purchase Orders"
-            value="7"
+            title="Total Purchase Orders"
+            value={String(kpis?.totalPurchaseOrders ?? 0)}
             icon={FileSpreadsheet}
-            subtitle="Total spend: $1,270,360"
+            subtitle={`Total spend: $${(kpis?.totalSpendUsd ?? 0).toLocaleString()}`}
             trend={{
-              value: "+2 POs",
-              direction: "up",
-              label: "vs last week",
+              value: `${kpis?.openPurchaseOrders ?? 0} Open`,
+              direction: 'up',
+              label: 'active in transit',
               isPositive: true,
             }}
             onClick={() => navigate('/purchase-orders')}
@@ -863,86 +871,88 @@ export const OverviewPage: React.FC = () => {
 
           <MetricCard
             title="At-Risk Materials"
-            value="4"
+            value={String(kpis?.atRiskMaterials ?? 0)}
             icon={AlertTriangle}
-            subtitle="Impacts 3 production lines"
+            subtitle={`Threshold: <= ${summary?.thresholds.warningDaysThreshold ?? 14}d coverage`}
             trend={{
-              value: "2 Critical",
-              direction: "up",
-              label: "coverage <7d",
-              isPositive: false,
+              value: `${kpis?.criticalMaterials ?? 0} Critical`,
+              direction: 'up',
+              label: `< ${summary?.thresholds.criticalDaysThreshold ?? 7}d coverage`,
+              isPositive: (kpis?.criticalMaterials ?? 0) === 0,
             }}
             onClick={() => navigate('/inventory-risks')}
           />
 
           <MetricCard
-            title="Delayed Deliveries"
-            value="3"
+            title="Delayed / Critical POs"
+            value={String(kpis?.delayedOrCriticalCount ?? 0)}
             icon={Clock}
-            subtitle="Avg slippage: 14.3 days"
+            subtitle={`Avg slippage: ${kpis?.avgSlippageDays ?? 0} days`}
             trend={{
-              value: "42.8%",
-              direction: "up",
-              label: "of active orders",
-              isPositive: false,
+              value: `${kpis?.delayedDeliveries ?? 0}D / ${kpis?.criticalDeliveries ?? 0}C`,
+              direction: 'up',
+              label: 'delayed / critical',
+              isPositive: (kpis?.delayedOrCriticalCount ?? 0) === 0,
             }}
             onClick={() => navigate('/purchase-orders')}
           />
 
           <MetricCard
             title="Estimated Exposure"
-            value="$647,500"
+            value={`$${(kpis?.estimatedExposureUsd ?? 0).toLocaleString()}`}
             icon={DollarSign}
             subtitle="Factory stoppage liability"
             trend={{
-              value: "+$157k",
-              direction: "up",
-              label: "unhedged delta",
-              isPositive: false,
+              value: `$${(kpis?.totalProtectedValueUsd ?? 0).toLocaleString()}`,
+              direction: 'down',
+              label: 'mitigable value',
+              isPositive: true,
             }}
             onClick={() => navigate('/recommendations')}
           />
         </div>
 
         {/* AI Critical Recommendation Highlight Banner */}
-        <Tilt3DCard maxTilt={3} perspective={1200} scale={1.008} glare={true} className="rounded-2xl">
-          <div className="liquid-glass-strong border border-white/20 p-6 relative overflow-hidden rounded-2xl">
-            <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6 relative z-10">
-              <div className="flex items-start gap-4">
-                <div className="p-3.5 rounded-2xl bg-white/10 text-white border border-white/20 shadow-[0_0_20px_rgba(255,255,255,0.15)] flex-shrink-0">
-                  <Sparkles className="w-6 h-6" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-white/15 text-white border border-white/25">
-                      CRITICAL AI MITIGATION READY
-                    </span>
-                    <span className="text-xs text-white/50 font-mono">Confidence: 94%</span>
+        {topRec && (
+          <Tilt3DCard maxTilt={3} perspective={1200} scale={1.008} glare={true} className="rounded-2xl">
+            <div className="liquid-glass-strong border border-white/20 p-6 relative overflow-hidden rounded-2xl">
+              <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6 relative z-10">
+                <div className="flex items-start gap-4">
+                  <div className="p-3.5 rounded-2xl bg-white/10 text-white border border-white/20 shadow-[0_0_20px_rgba(255,255,255,0.15)] flex-shrink-0">
+                    <Sparkles className="w-6 h-6" />
                   </div>
-                  <h3 className="text-base sm:text-lg font-medium text-white">
-                    STM32 Microcontroller 17-Day Delay Can Be Mitigated via Alps Alpine
-                  </h3>
-                  <p className="text-xs sm:text-sm text-white/70 mt-1 max-w-3xl leading-relaxed">
-                    SupplyShield detected 14,000 spec-compatible units in Osaka ready for expedited transit, reducing factory stoppage exposure by{' '}
-                    <strong className="text-white font-mono">$312,000</strong>.
-                  </p>
+                  <div>
+                    <div className="flex items-center gap-2 mb-1">
+                      <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-white/15 text-white border border-white/25">
+                        CRITICAL AI MITIGATION READY
+                      </span>
+                      <span className="text-xs text-white/50 font-mono">Confidence: {topRec.confidence}%</span>
+                    </div>
+                    <h3 className="text-base sm:text-lg font-medium text-white">
+                      {topRec.title}
+                    </h3>
+                    <p className="text-xs sm:text-sm text-white/70 mt-1 max-w-3xl leading-relaxed">
+                      SupplyShield identified {topRec.capacityAvailable} at {topRec.recommendedSupplier}, saving {topRec.leadTimeImprovementDays} days and reducing stoppage exposure by{' '}
+                      <strong className="text-white font-mono">${topRec.potentialSavings.toLocaleString()}</strong>.
+                    </p>
+                  </div>
                 </div>
-              </div>
 
-              <div className="flex items-center gap-3 w-full md:w-auto">
-                <NeumorphicButton
-                  variant="primary"
-                  size="md"
-                  onClick={() => navigate('/recommendations')}
-                  rightIcon={<ArrowUpRight className="w-4 h-4" />}
-                  className="w-full md:w-auto"
-                >
-                  Review Sourcing Plan
-                </NeumorphicButton>
+                <div className="flex items-center gap-3 w-full md:w-auto">
+                  <NeumorphicButton
+                    variant="primary"
+                    size="md"
+                    onClick={() => navigate('/recommendations')}
+                    rightIcon={<ArrowUpRight className="w-4 h-4" />}
+                    className="w-full md:w-auto"
+                  >
+                    Review Sourcing Plan
+                  </NeumorphicButton>
+                </div>
               </div>
             </div>
-          </div>
-        </Tilt3DCard>
+          </Tilt3DCard>
+        )}
 
         {/* Operational Tables: Critical Materials & Deliveries */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -1033,7 +1043,7 @@ export const OverviewPage: React.FC = () => {
                   onClick={() => navigate('/suppliers')}
                   className="text-xs text-white/80 hover:text-white transition-colors"
                 >
-                  All 7
+                  All {kpis?.connectedSuppliers ?? 0}
                 </button>
               </div>
 
